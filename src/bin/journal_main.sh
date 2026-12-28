@@ -84,7 +84,8 @@ function show_help() {
   echo "Commands:"
   echo "  (no option)         Create a coding journal entry"
   echo "  view                List all available journals"
-  echo "  view YYYY-MM        View entries for specific month"
+  echo "  view MM-YYYY        View entries for specific month"
+  echo "  view DD-MM-YYYY     View entries for specific day"
   echo "  search TERM         Search for a term across all entries"
   echo "  stats               Show journal statistics"
   echo "  git                 Manage git repository for backups"
@@ -195,6 +196,10 @@ function process_commands() {
       ;;
     "--post-ide")
       # Called after IDE closes - pass to entry component
+      echo -e "\033[1;36m=============================\033[0m"
+      echo -e "\033[1;32m ✨ Coding session completed \033[0m"
+      echo -e "\033[1;36m=============================\033[0m"
+      echo ""
       create_coding_journal_entry
       ;;
     "help"|"--help")
@@ -209,7 +214,8 @@ function process_commands() {
       ;;
   esac
   
-  return $EXIT_SUCCESS
+  # Report the command's own result
+  return $?
 }
 
 # ===========================================

@@ -106,6 +106,27 @@ function check_git_available() {
   return $EXIT_SUCCESS
 }
 
+# Save a setting to git.conf and apply it to this run
+# Usage: set_git_config <name> <value>
+function set_git_config() {
+  local name="$1" value="$2" i found=false
+  local -a lines
+  lines=("${(@f)$(<"$GIT_CONFIG_FILE")}")
+  
+  for ((i=1; i<=${#lines}; i++)); do
+    if [[ "${lines[i]}" == "$name="* ]]; then
+      lines[i]="$name=${(qq)value}"
+      found=true
+    fi
+  done
+  if [[ "$found" == "false" ]]; then
+    lines+=("$name=${(qq)value}")
+  fi
+  
+  print -rl -- "${lines[@]}" > "$GIT_CONFIG_FILE"
+  typeset -g "$name=$value"
+}
+
 # Initialize git repository for journal
 # Usage: init_repository
 # Returns: 0 on success, 1 on failure
@@ -121,21 +142,18 @@ function init_repository() {
     return $EXIT_FAILURE
   fi
   
-  # Check if git repo already exists
-  if [[ -d ".git" ]]; then
-    log_info "Git repository already exists in $JOURNAL_DIR"
-    return $EXIT_SUCCESS
-  fi
-  
-  # Initialize git repository
-  log_info "Initializing git repository in $JOURNAL_DIR..."
-  if ! safe_exec "git init -b main" "Failed to initialize git repository"; then
-    return $EXIT_FAILURE
+  # Each step is skipped if already done, so a failed init can be re-run
+  if [[ ! -d ".git" ]]; then
+    log_info "Initializing git repository in $JOURNAL_DIR..."
+    if ! safe_exec "git init -b main" "Failed to initialize git repository"; then
+      return $EXIT_FAILURE
+    fi
   fi
   
   # Create .gitignore file
   log_info "Creating .gitignore file..."
-  cat > ".gitignore" << EOF
+  if [[ ! -f ".gitignore" ]]; then
+    cat > ".gitignore" << EOF
 # Journash .gitignore
 
 # Ignore temporary files
@@ -150,19 +168,12 @@ journash.log
 # Uncomment the following line to exclude security configuration
 # config/security.conf
 EOF
-  
-  # Create initial commit
-  if ! safe_exec "git add ." "Failed to stage files"; then
-    return $EXIT_FAILURE
-  fi
-  
-  if ! safe_exec "git commit -m \"Initial commit - Journash setup\"" "Failed to create initial commit"; then
-    return $EXIT_FAILURE
   fi
   
   # Create git configuration file
   log_info "Creating git configuration file..."
-  cat > "$GIT_CONFIG_FILE" << EOF
+  if [[ ! -f "$GIT_CONFIG_FILE" ]]; then
+    cat > "$GIT_CONFIG_FILE" << EOF
 # Journash Git Configuration
 
 # Git Settings
@@ -171,8 +182,21 @@ GIT_AUTO_COMMIT=true          # Automatically commit changes
 GIT_AUTO_PUSH=false           # Automatically push changes
 GIT_REMOTE_URL=""             # Remote repository URL (optional)
 EOF
+  fi
   
   source "$GIT_CONFIG_FILE"
+  
+  # Create initial commit
+  if ! git rev-parse --verify --quiet HEAD > /dev/null; then
+    if ! safe_exec "git add ." "Failed to stage files"; then
+      return $EXIT_FAILURE
+    fi
+    
+    if ! safe_exec "git commit -m \"Initial commit - Journash setup\"" "Failed to create initial commit"; then
+      log_error "Fix the problem above, then run 'journash git init' again."
+      return $EXIT_FAILURE
+    fi
+  fi
   
   log_info "✅ Git repository initialized successfully!"
   log_info "You can now use 'journash git' commands to manage your journal backups."
@@ -267,42 +291,38 @@ function setup_remote() {
   
   # Set remote URL
   log_info "Setting remote repository URL to $remote_url..."
-  git remote remove origin 2>/dev/null
-  
-  if ! safe_exec "git remote add origin \"$remote_url\"" "Failed to add remote repository"; then
+  if git remote get-url origin &> /dev/null; then
+    git remote set-url -- origin "$remote_url"
+  else
+    git remote add -- origin "$remote_url"
+  fi
+  if [[ $? -ne 0 ]]; then
+    log_error "Failed to add remote repository"
     return $EXIT_FAILURE
   fi
   
   # Update git configuration
-  sed -i.bak "s|^GIT_REMOTE_URL=.*|GIT_REMOTE_URL=\"$remote_url\"|" "$GIT_CONFIG_FILE"
+  set_git_config "GIT_REMOTE_URL" "$remote_url"
   
   log_info "✅ Remote repository configured successfully!"
   echo "Would you like to enable automatic pushing? (y/n)"
   read enable_push
   
   if [[ "$enable_push" == "y" || "$enable_push" == "Y" ]]; then
-    # Use pattern replacement to update or add the auto push setting
-    if grep -q "^GIT_AUTO_PUSH=" "$GIT_CONFIG_FILE"; then
-      sed -i.bak "s/^GIT_AUTO_PUSH=.*/GIT_AUTO_PUSH=true/" "$GIT_CONFIG_FILE"
-    else
-      echo "GIT_AUTO_PUSH=true" >> "$GIT_CONFIG_FILE"
-    fi
+    set_git_config "GIT_AUTO_PUSH" "true"
     log_info "✅ Automatic pushing enabled."
   else
-    if grep -q "^GIT_AUTO_PUSH=" "$GIT_CONFIG_FILE"; then
-      sed -i.bak "s/^GIT_AUTO_PUSH=.*/GIT_AUTO_PUSH=false/" "$GIT_CONFIG_FILE"
-    else
-      echo "GIT_AUTO_PUSH=false" >> "$GIT_CONFIG_FILE"
-    fi
+    set_git_config "GIT_AUTO_PUSH" "false"
     log_info "Automatic pushing disabled."
   fi
   
-  # Clean up backup file
-  rm -f "$GIT_CONFIG_FILE.bak"
-  
   # Try initial push
   log_info "Attempting initial push to remote repository..."
-  push_changes
+  if ! push_changes; then
+    log_warning "The remote is saved, but the first push failed. Try again with 'journash git push'."
+    return $EXIT_FAILURE
+  fi
+  echo "✅ Remote repository configured and journal pushed."
   
   return $EXIT_SUCCESS
 }

@@ -60,7 +60,6 @@ if [[ $? -ne 0 ]]; then
   function detect_os() { 
     if [[ "$(uname)" == "Darwin" ]]; then echo "macos"; else echo "linux"; fi 
   }
-  function format_month() { echo "$1"; }
   function log_info() { echo "ℹ️ INFO: $1"; }
   function log_warning() { echo "⚠️ WARNING: $1"; }
   function log_error() { echo "❌ ERROR: $1" >&2; }
@@ -75,6 +74,9 @@ fi
 
 # Source settings
 source_file "$SETTINGS_FILE" "Settings file not found. Please run setup script first."
+
+# Source journal file helpers
+source_file "$BIN_DIR/journal_files.sh" "Journal file component not found. Please run setup script again."
 
 # ===========================================
 # Search Functions
@@ -98,7 +100,7 @@ function search_entries() {
   fi
   
   log_info "Searching for term: '$search_term'"
-  echo "🔍 Searching for: '$search_term'"
+  print -r -- "🔍 Searching for: '$search_term'"
   echo ""
   
   # Ensure data directory exists
@@ -108,26 +110,22 @@ function search_entries() {
     return $EXIT_FAILURE
   fi
   
-  # Find all markdown files in the data directory
-  local files=($(ls -1 "$DATA_DIR"/*.md 2>/dev/null))
-  
   # Check if any journal files exist
-  if [[ ${#files[@]} -eq 0 ]]; then
+  if ! load_journal_files; then
     log_warning "No journal files found in $DATA_DIR"
     echo "No journal entries found to search."
     return $EXIT_FAILURE
   fi
   
-  log_debug "Found ${#files[@]} journal files to search"
+  log_debug "Found ${#JOURNAL_FILES[@]} journal files to search"
   local results_found=false
   
   # Process each journal file
-  for file in "${files[@]}"; do
-    # Extract month from filename
-    local month=$(basename "$file" .md)
-    local display_month=$(format_month "$month")
+  local file i j
+  for file in "${JOURNAL_FILES[@]}"; do
+    local display_date=$(journal_file_label "$file")
     
-    log_debug "Searching file: $file ($display_month)"
+    log_debug "Searching file: $file ($display_date)"
     
     # Read the file once into an array (Zsh compatible way)
     # Handle potential errors with file reading
@@ -143,7 +141,8 @@ function search_entries() {
       continue
     fi
     
-    local file_lines=("${(f)file_content}")
+    # The @ keeps blank lines, so line numbers match the file
+    local file_lines=("${(@f)file_content}")
     local line_count=${#file_lines[@]}
     local found_match=false
     
@@ -157,25 +156,25 @@ function search_entries() {
       if [[ "${line:l}" == *"${search_term:l}"* ]]; then
         # If this is the first match in this file, print the header
         if [[ "$found_match" == "false" ]]; then
-          echo "📔 Results from $display_month:"
+          echo "📔 Results from $display_date:"
           echo "----------------------------"
           found_match=true
           results_found=true
         fi
         
         # Print matching line with context
-        echo "  Line $i: $line"
+        print -r -- "  Line $i: $line"
         
         # Print context lines before
         for ((j=i-context_lines; j<i; j++)); do
           if [[ $j -ge 1 ]]; then
-            echo "    Context: ${file_lines[j]}"
+            print -r -- "    Context: ${file_lines[j]}"
           fi
         done
         
         # Print context lines after
         for ((j=i+1; j<=i+context_lines && j<=line_count; j++)); do
-          echo "    Context: ${file_lines[j]}"
+          print -r -- "    Context: ${file_lines[j]}"
         done
         
         echo "..." # Separator between matches
@@ -191,7 +190,7 @@ function search_entries() {
   # Report if no matches were found
   if [[ "$results_found" == "false" ]]; then
     log_info "No matches found for search term: '$search_term'"
-    echo "No matches found for '$search_term'."
+    print -r -- "No matches found for '$search_term'."
     return $EXIT_FAILURE
   fi
   
@@ -201,7 +200,7 @@ function search_entries() {
 # ===========================================
 # Main execution (when run directly)
 # ===========================================
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+if [[ "$ZSH_EVAL_CONTEXT" == "toplevel" ]]; then
   if [[ $# -eq 0 ]]; then
     echo "❌ Please provide a search term."
     echo "Usage: $0 <search_term>"

@@ -102,7 +102,7 @@ function create_coding_journal_entry() {
   # Collect journal entry information
   # Duration
   echo "How long was your coding session? (e.g. 2h 30m)"
-  read session_duration
+  read -r session_duration
   
   # Work description
   echo "What did you work on today?"
@@ -125,14 +125,27 @@ function create_coding_journal_entry() {
   next_steps=$(cat)
   
   # Format the entry in Markdown
-  local entry_content="## Coding Session - $date_str\n\n"
-  entry_content+="**Duration**: $session_duration\n\n"
-  entry_content+="**Worked on**: \n$work_description\n\n"
-  entry_content+="**Challenges**: \n$challenges\n\n"
-  entry_content+="**Solutions**: \n$solutions\n\n"
-  entry_content+="**Learned**: \n$learnings\n\n"
-  entry_content+="**Next Steps**: \n$next_steps\n\n"
-  entry_content+="---\n\n"
+  local entry_content="## Coding Session - $date_str
+
+**Duration**: $session_duration
+
+**Worked on**: 
+$work_description
+
+**Challenges**: 
+$challenges
+
+**Solutions**: 
+$solutions
+
+**Learned**: 
+$learnings
+
+**Next Steps**: 
+$next_steps
+
+---
+"
   
   # Ensure data directory exists
   if [[ ! -d "$DATA_DIR" ]]; then
@@ -147,7 +160,7 @@ function create_coding_journal_entry() {
   if [[ ! -f "$file_path" ]]; then
     # Create new file with header if it doesn't exist
     log_debug "Creating new journal file with header: $file_path"
-    if ! echo "# Coding Journal Entries for $(date +"%d-%m-%Y")\n\n" > "$file_path"; then
+    if ! print -r -- "# Coding Journal Entries for $(date +"%d-%m-%Y")"$'\n' > "$file_path"; then
       log_error "Failed to create journal file: $file_path"
       return $EXIT_FAILURE
     fi
@@ -155,7 +168,8 @@ function create_coding_journal_entry() {
 
   # Append the entry to the file
   log_debug "Appending entry to journal file"
-  if ! echo "$entry_content" >> "$file_path"; then
+  # print -r keeps backslashes in the text exactly as typed (echo does not)
+  if ! print -r -- "$entry_content" >> "$file_path"; then
     log_error "Failed to append entry to journal file: $file_path"
     return $EXIT_FAILURE
   fi
@@ -181,7 +195,7 @@ function create_coding_journal_entry() {
 # ===========================================
 # Main execution (when run directly)
 # ===========================================
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+if [[ "$ZSH_EVAL_CONTEXT" == "toplevel" ]]; then
   create_coding_journal_entry
   exit $?
 fi

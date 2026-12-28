@@ -143,9 +143,9 @@ Main settings you can configure:
 
 ```bash
 # IDE Settings
-IDE_COMMAND="cursor"        # Command to open your IDE (vscode, cursor, etc.)
+IDE_COMMAND="cursor"        # Command to open your IDE (cursor, code, etc.)
 IDE_ARGS="--wait"           # Arguments for the IDE command
-TERMINAL_EMULATOR="iterm"   # Your terminal (iterm, gnome-terminal, etc.)
+TERMINAL_EMULATOR="iterm"   # iterm, terminal (Terminal.app), gnome-terminal, konsole or xterm
 
 # Journal Settings  
 AUTO_JOURNAL_ENABLED=true           # Enable/disable auto-journaling
@@ -172,7 +172,10 @@ $HOME/
     │   ├── journal_entry.sh      # Entry creation functions
     │   ├── journal_view.sh       # Entry viewing functions
     │   ├── journal_search.sh     # Entry search functions
-    │   └── journal_stats.sh      # Statistics functions
+    │   ├── journal_stats.sh      # Statistics functions
+    │   ├── journal_files.sh      # Finding and dating journal files
+    │   ├── journal_shell.sh      # Shell commands loaded by .zshrc
+    │   └── zsh_integration.sh    # Adds the shell commands to .zshrc
     │
     ├── data/                     # Data directory
     │   └── DD-MM-YYYY.md         # Journal entries by date
