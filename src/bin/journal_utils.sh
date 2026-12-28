@@ -13,7 +13,7 @@ EXIT_FAILURE=1
 # Configuration variables
 # ===========================================
 JOURNAL_DIR="$HOME/.coding_journal"
-LOG_FILE="$JOURNAL_DIR/journash.log"
+LOG_FILE="${LOG_FILE:-$JOURNAL_DIR/journash.log}"
 
 # ===========================================
 # Logging functions
@@ -30,17 +30,30 @@ function log_message() {
   local message=$2
   local timestamp=$(date +"%d-%m-%Y %H:%M:%S")
   
+  # Skip messages below LOG_LEVEL (0=INFO, 1=WARNING, 2=ERROR, 3=FATAL).
+  # DEBUG messages only get here when debug mode is on, so always keep them.
+  local severity
+  case "$level" in
+    "INFO")    severity=0 ;;
+    "WARNING") severity=1 ;;
+    "ERROR")   severity=2 ;;
+    *)         severity=3 ;;
+  esac
+  if [[ $severity -lt ${LOG_LEVEL:-0} ]]; then
+    return $EXIT_SUCCESS
+  fi
+  
   # Create log directory if it doesn't exist
   if [[ ! -d "$(dirname "$LOG_FILE")" ]]; then
     mkdir -p "$(dirname "$LOG_FILE")" || return $EXIT_FAILURE
   fi
   
   # Append log message to log file
-  echo "[$timestamp] [$level] $message" >> "$LOG_FILE" || return $EXIT_FAILURE
+  print -r -- "[$timestamp] [$level] $message" >> "$LOG_FILE" || return $EXIT_FAILURE
   
   # Print to stdout if verbose mode is enabled
   if [[ "${VERBOSE_LOGGING:-false}" == "true" ]]; then
-    echo "[$level] $message"
+    print -r -- "[$level] $message"
   fi
   
   return $EXIT_SUCCESS
@@ -63,9 +76,10 @@ function log_info() {
 # Returns: Result of log_message call
 function log_warning() {
   log_message "WARNING" "$1"
+  local result=$?
   # Print warnings to stdout regardless of verbose setting
-  echo "⚠️ WARNING: $1"
-  return $?
+  print -r -- "⚠️ WARNING: $1"
+  return $result
 }
 
 # Log error messages and print to stderr
@@ -75,9 +89,10 @@ function log_warning() {
 # Returns: Result of log_message call
 function log_error() {
   log_message "ERROR" "$1"
+  local result=$?
   # Print errors to stderr regardless of verbose setting
-  echo "❌ ERROR: $1" >&2
-  return $?
+  print -r -- "❌ ERROR: $1" >&2
+  return $result
 }
 
 # Log debug messages when debug mode is enabled
@@ -88,9 +103,10 @@ function log_error() {
 function log_debug() {
   if [[ "${DEBUG:-false}" == "true" ]]; then
     log_message "DEBUG" "$1"
+    local result=$?
     # Print debug messages to stdout if debug mode is enabled
-    echo "🔍 DEBUG: $1"
-    return $?
+    print -r -- "🔍 DEBUG: $1"
+    return $result
   fi
   return $EXIT_SUCCESS
 }
@@ -146,12 +162,12 @@ function format_month() {
     local year=${month:0:4}
     local month_num=${month:5:2}
     
-    # Convert month number to name using arrays
-    local month_names=("" "January" "February" "March" "April" "May" "June" 
+    # Convert month number to name (zsh arrays start at 1)
+    local month_names=("January" "February" "March" "April" "May" "June" 
                       "July" "August" "September" "October" "November" "December")
     local month_name=${month_names[${month_num#0}]}
     
-    echo "01-${month_num}-${year} (${month_name} ${year})"
+    echo "${month_name} ${year}"
     return $EXIT_SUCCESS
   fi
   
@@ -339,7 +355,7 @@ function test_compatibility() {
 # ===========================================
 # Main execution (when run directly)
 # ===========================================
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+if [[ "$ZSH_EVAL_CONTEXT" == "toplevel" ]]; then
   test_compatibility
   exit $?
 fi

@@ -109,6 +109,36 @@ function safe_execute() {
   return $EXIT_SUCCESS
 }
 
+# Pick an IDE and terminal that are present on this system
+# Usage: detect_settings
+# Sets: DETECTED_IDE and DETECTED_TERMINAL
+function detect_settings() {
+  local candidate
+  
+  DETECTED_IDE="cursor"
+  for candidate in cursor code; do
+    if command -v "$candidate" &> /dev/null; then
+      DETECTED_IDE="$candidate"
+      break
+    fi
+  done
+  
+  if [[ "$OSTYPE" == darwin* ]]; then
+    DETECTED_TERMINAL="terminal"
+    if [[ -d "/Applications/iTerm.app" || -d "$HOME/Applications/iTerm.app" ]]; then
+      DETECTED_TERMINAL="iterm"
+    fi
+  else
+    DETECTED_TERMINAL="gnome-terminal"
+    for candidate in gnome-terminal konsole xterm; do
+      if command -v "$candidate" &> /dev/null; then
+        DETECTED_TERMINAL="$candidate"
+        break
+      fi
+    done
+  fi
+}
+
 # ===========================================
 # Setup Script
 # ===========================================
@@ -122,12 +152,18 @@ echo ""
 # Define the main directory for the journal
 JOURNAL_DIR="$HOME/.coding_journal"
 
+# Scripts are found relative to this file, so setup works from any directory
+SOURCE_DIR="${0:A:h}/src/bin"
+
+# Set to true if any step fails, so the final message is accurate
+SETUP_PROBLEMS=false
+
 section_header "Creating directory structure"
 
 # Create main directory if it doesn't exist
 if [[ ! -d "$JOURNAL_DIR" ]]; then
   echo -ne "${COLOR_WHITE}→ Creating main directory: $JOURNAL_DIR${COLOR_WHITE} "
-  mkdir -p "$JOURNAL_DIR" &
+  mkdir -p "$JOURNAL_DIR"
   if [[ $? -ne 0 ]]; then
     handle_error "Failed to create journal directory: $JOURNAL_DIR"
   else
@@ -141,7 +177,7 @@ fi
 for dir in "bin" "data" "config"; do
   if [[ ! -d "$JOURNAL_DIR/$dir" ]]; then
     echo -ne "${COLOR_WHITE}→ Creating directory: $JOURNAL_DIR/$dir${COLOR_RESET} "
-    mkdir -p "$JOURNAL_DIR/$dir" &
+    mkdir -p "$JOURNAL_DIR/$dir"
     if [[ $? -ne 0 ]]; then
       handle_error "Failed to create directory: $JOURNAL_DIR/$dir"
     else
@@ -162,13 +198,15 @@ if [[ ! -f "$SETTINGS_FILE" ]]; then
   # Add clock animation
   progress_bar "  Generating configuration..."
   
+  detect_settings
+  
   cat > "$SETTINGS_FILE" << EOF
 # Journash Configuration File
 
 # IDE Settings
-IDE_COMMAND="cursor"        # Command to open the IDE
+IDE_COMMAND="$DETECTED_IDE"        # Command to open the IDE (cursor, code, etc.)
 IDE_ARGS="--wait"           # Arguments for the IDE command
-TERMINAL_EMULATOR="iterm"   # Terminal emulator
+TERMINAL_EMULATOR="$DETECTED_TERMINAL"   # iterm, terminal, gnome-terminal, konsole or xterm
 
 # Error Handling Settings
 LOG_LEVEL=0                 # 0=INFO, 1=WARNING, 2=ERROR, 3=FATAL
@@ -206,6 +244,8 @@ SCRIPT_FILES=(
   "journal_view.sh" 
   "journal_search.sh"
   "journal_stats.sh"
+  "journal_files.sh"
+  "journal_shell.sh"
   "zsh_integration.sh"
 )
 
@@ -215,45 +255,40 @@ echo -e "${COLOR_WHITE}→  Installing script components:${COLOR_RESET}"
 progress_bar "📜 Preparing script environment..."
 
 for script in "${SCRIPT_FILES[@]}"; do
-  SRC_SCRIPT="./src/bin/$script"
+  SRC_SCRIPT="$SOURCE_DIR/$script"
   DEST_SCRIPT="$JOURNAL_DIR/bin/$script"
   
   if [[ -f "$SRC_SCRIPT" ]]; then
     echo -ne "  ${COLOR_WHITE}$script${COLOR_RESET} "
-    cp "$SRC_SCRIPT" "$DEST_SCRIPT" &>/dev/null
-    chmod +x "$DEST_SCRIPT" &>/dev/null
+    cp "$SRC_SCRIPT" "$DEST_SCRIPT" &>/dev/null && chmod +x "$DEST_SCRIPT" &>/dev/null
     
     if [[ $? -ne 0 ]]; then
       echo -e "${COLOR_RED}❌${COLOR_RESET}"
       show_warning "Failed to copy script: $SRC_SCRIPT"
+      SETUP_PROBLEMS=true
     else
       echo -e "${COLOR_GREEN}✓${COLOR_RESET}"
     fi
   else
     echo -e "  ${COLOR_WHITE}$script${COLOR_RESET} ${COLOR_YELLOW}⚠️  Not found${COLOR_RESET}"
     show_warning "Script not found at $SRC_SCRIPT. Please create the script file first."
+    SETUP_PROBLEMS=true
   fi
 done
 
 section_header "Configuring shell integration"
 
-# Check if Zsh integration already exists
-if ! grep -q "# Journash Integration" "$HOME/.zshrc"; then
-  echo -e "${COLOR_WHITE}→  Setting up Zsh integration...${COLOR_RESET}"
-  
-  progress_bar "👤 Adding aliases and functions to .zshrc..."
-  
-  # Call the dedicated zsh integration script
-  "$JOURNAL_DIR/bin/zsh_integration.sh" &>/dev/null
-  
-  if [[ $? -ne 0 ]]; then
-    echo -e "${COLOR_RED}Failed${COLOR_RESET}"
-    show_warning "Failed to set up Zsh integration"
-  else
-    show_success "Shell integration complete"
-  fi
+echo -e "${COLOR_WHITE}→  Setting up Zsh integration...${COLOR_RESET}"
+
+progress_bar "👤 Adding Journash commands to .zshrc..."
+
+# Also replaces the block written by older versions
+if integration_output=$("$JOURNAL_DIR/bin/zsh_integration.sh" 2>&1); then
+  show_success "Shell integration complete"
 else
-  echo -e "${COLOR_WHITE}→ Journash integration already exists in ~/.zshrc${COLOR_RESET}"
+  print -r -- "$integration_output"
+  show_warning "Failed to set up Zsh integration"
+  SETUP_PROBLEMS=true
 fi
 
 section_header "System compatibility check"
@@ -267,6 +302,7 @@ if [[ -f "$JOURNAL_DIR/bin/journal_utils.sh" ]]; then
   "$JOURNAL_DIR/bin/journal_utils.sh"
   if [[ $? -ne 0 ]]; then
     show_warning "System compatibility check failed. Some features may not work correctly."
+    SETUP_PROBLEMS=true
   else
     show_success "System compatibility check passed"
   fi
@@ -300,7 +336,8 @@ if [[ "$setup_git" == "y" || "$setup_git" == "Y" ]]; then
   if command -v git &> /dev/null; then
     progress_bar "🧾 Initializing Git repository..."
     
-    if ! "$JOURNAL_DIR/bin/journal_git.sh" init &>/dev/null; then
+    # Output stays visible so Git's own error messages can be read
+    if ! "$JOURNAL_DIR/bin/journal_git.sh" init; then
       show_warning "Failed to initialize Git repository. You can run 'journash git init' later."
     else
       show_success "Git repository initialized"
@@ -315,8 +352,9 @@ if [[ "$setup_git" == "y" || "$setup_git" == "Y" ]]; then
         if [[ -n "$remote_url" ]]; then
           progress_bar "📡 Setting up remote repository..."
           
-          if ! "$JOURNAL_DIR/bin/journal_git.sh" remote "$remote_url" &>/dev/null; then
-            show_warning "Failed to set up remote repository. You can run 'journash git remote $remote_url' later."
+          # Asks about automatic pushing, so its output must stay visible
+          if ! "$JOURNAL_DIR/bin/journal_git.sh" remote "$remote_url"; then
+            show_warning "Remote setup did not finish. You can run 'journash git remote $remote_url' later."
           else
             show_success "Remote repository configured"
           fi
@@ -333,9 +371,13 @@ section_header "Setup complete"
 
 
 echo -e "${COLOR_RED}"
-echo "    ╔══════════════════════════════════════════════╗"
-echo -e "    ║   ${COLOR_WHITE}✨  \033[1mJOURNASH SUCCESSFULLY INSTALLED\033[0m${COLOR_RED}  ✨    ║"
-echo "    ╚══════════════════════════════════════════════╝"
+if [[ "$SETUP_PROBLEMS" == "true" ]]; then
+  show_warning "Journash was installed with problems. Please check the warnings above, then run setup again."
+else
+  echo "    ╔══════════════════════════════════════════════╗"
+  echo -e "    ║   ${COLOR_WHITE}✨  \033[1mJOURNASH SUCCESSFULLY INSTALLED\033[0m${COLOR_RED}  ✨    ║"
+  echo "    ╚══════════════════════════════════════════════╝"
+fi
 echo -e "${COLOR_RESET}"
 
 

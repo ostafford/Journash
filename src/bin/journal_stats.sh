@@ -85,6 +85,9 @@ if [[ $? -ne 0 ]]; then
   GIT_REMOTE_URL=""
 fi
 
+# Source journal file helpers
+source_file "$BIN_DIR/journal_files.sh" "Journal file component not found. Please run setup script again."
+
 # ===========================================
 # Statistics Functions
 # ===========================================
@@ -105,87 +108,67 @@ function show_stats() {
     return $EXIT_FAILURE
   fi
   
-  # Find all markdown files in the data directory
-  local files=($(ls -1 "$DATA_DIR"/*.md 2>/dev/null))
-  
   # Check if any journal files exist
-  if [[ ${#files[@]} -eq 0 ]]; then
+  if ! load_journal_files; then
     log_warning "No journal files found in $DATA_DIR"
     echo "No journal entries found."
     return $EXIT_FAILURE
   fi
   
-  log_debug "Found ${#files[@]} journal files"
+  log_debug "Found ${#JOURNAL_FILES[@]} journal files"
   
   local total_entries=0
   local most_active_month=""
   local most_active_count=0
   local oldest_entry=""
   local newest_entry=""
-  local total_months=${#files[@]}
+  local file count iso month
+  local -A month_counts  # YYYY-MM -> number of entries
   
-  # Process each file to gather statistics
-  for file in "${files[@]}"; do
-    local month=$(basename "$file" .md)
-    local count=0
-    
-    log_debug "Processing file: $file"
-    
+  # Process each file to gather statistics (files are sorted oldest first)
+  for file in "${JOURNAL_FILES[@]}"; do
     # Verify file is readable
     if [[ ! -r "$file" ]]; then
       log_warning "Cannot read file: $file. Skipping."
       continue
     fi
     
-    # Read the file once and count entries
-    while IFS= read -r line; do
-      if [[ "$line" =~ ^"## Coding Session" ]]; then
-        ((count++))
-      fi
-    done < "$file"
-    
+    count=$(count_entries "$file")
     log_debug "Found $count entries in $file"
-    
-    # Update our statistics
     total_entries=$((total_entries + count))
     
-    # Check if this is the most active month
-    if [[ $count -gt $most_active_count ]]; then
+    # Files without entries or a date don't count towards months or the range
+    iso="${JOURNAL_FILE_DATES[$file]}"
+    if [[ $count -eq 0 || -z "$iso" ]]; then
+      continue
+    fi
+    
+    month="${iso:0:7}"
+    month_counts[$month]=$(( ${month_counts[$month]:-0} + count ))
+    
+    [[ -z "$oldest_entry" ]] && oldest_entry=$(journal_file_label "$file")
+    newest_entry=$(journal_file_label "$file")
+  done
+  
+  # Find the most active month (the earliest wins a tie)
+  for month in "${(@ko)month_counts}"; do
+    if [[ ${month_counts[$month]} -gt $most_active_count ]]; then
       most_active_month=$month
-      most_active_count=$count
-    fi
-    
-    # Track oldest and newest entries (based on filename)
-    if [[ -z "$oldest_entry" || "$month" < "$oldest_entry" ]]; then
-      oldest_entry=$month
-    fi
-    
-    if [[ -z "$newest_entry" || "$month" > "$newest_entry" ]]; then
-      newest_entry=$month
+      most_active_count=${month_counts[$month]}
     fi
   done
+  
+  local total_months=${#month_counts}
   
   # Display basic statistics
   echo "Total coding journal entries: $total_entries"
   echo "Total months with entries: $total_months"
   
-  # Display average entries per month if applicable
   if [[ $total_months -gt 0 ]]; then
     local avg_entries=$(( (total_entries + (total_months/2)) / total_months ))
     echo "Average entries per month: $avg_entries"
-  fi
-  
-  # Display most active month if applicable
-  if [[ -n "$most_active_month" ]]; then
-    local display_month=$(format_month "$most_active_month")
-    echo "Most active month: $display_month ($most_active_count entries)"
-  fi
-  
-  # Display date range if applicable
-  if [[ -n "$oldest_entry" && -n "$newest_entry" ]]; then
-    local oldest_display=$(format_month "$oldest_entry")
-    local newest_display=$(format_month "$newest_entry")
-    echo "Date range: $oldest_display to $newest_display"
+    echo "Most active month: $(format_month "$most_active_month") ($most_active_count entries)"
+    echo "Date range: $oldest_entry to $newest_entry"
   fi
   
   # Display git status
@@ -228,7 +211,7 @@ function show_stats() {
 # ===========================================
 # Main execution (when run directly)
 # ===========================================
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+if [[ "$ZSH_EVAL_CONTEXT" == "toplevel" ]]; then
   show_stats
   exit $?
 fi

@@ -60,7 +60,6 @@ source_file "$SETTINGS_FILE" "Settings file not found. Please run setup script f
 source_file "$UTILS_SCRIPT" "Utility script not found at $UTILS_SCRIPT" "false"
 if [[ $? -ne 0 ]]; then
   # Fallback implementations for critical functions
-  function format_month() { echo "$1"; }
   function print_line() { local width=${1:-80}; printf "%0.s-" $(seq 1 $width); echo ""; }
   function log_info() { echo "ℹ️ INFO: $1"; }
   function log_warning() { echo "⚠️ WARNING: $1"; }
@@ -74,17 +73,20 @@ if [[ $? -ne 0 ]]; then
   }
 fi
 
+# Source journal file helpers
+source_file "$BIN_DIR/journal_files.sh" "Journal file component not found. Please run setup script again."
+
 # ===========================================
 # View Functions
 # ===========================================
 
-# List all available journal entries by month
+# List all available journals by date
 # Usage: list_journals
 # Returns: 0 on success, 1 if no entries found
 function list_journals() {
   log_info "Listing all available journal entries"
   
-  echo " 📚 Available Journal Months: "
+  echo " 📚 Available Journals: "
   print_line
   echo ""
   
@@ -95,45 +97,25 @@ function list_journals() {
     return $EXIT_FAILURE
   fi
   
-  # Find all markdown files in the data directory and sort by date (most recent first)
-  local files=($(ls -1 "$DATA_DIR"/*.md 2>/dev/null | sort -r))
-  
   # Check if any journal files exist
-  if [[ ${#files[@]} -eq 0 ]]; then
+  if ! load_journal_files; then
     log_warning "No journal files found in $DATA_DIR"
     echo "No journal entries found."
     return $EXIT_FAILURE
   fi
   
-  log_debug "Found ${#files[@]} journal files"
+  log_debug "Found ${#JOURNAL_FILES[@]} journal files"
   
-  # Process each file to display summary
-  for file in "${files[@]}"; do
-    # Extract month from filename
-    local month=$(basename "$file" .md)
-    
+  # Display a summary of each file, most recent first
+  local file
+  for file in "${(@Oa)JOURNAL_FILES}"; do
     # Verify file is readable
     if [[ ! -r "$file" ]]; then
       log_warning "Cannot read file: $file. Skipping."
       continue
     fi
     
-    # Count entries in the file
-    local entry_count=0
-    if command -v grep &> /dev/null; then
-      entry_count=$(grep -c "^## Coding Session" "$file" 2>/dev/null || echo 0)
-    else
-      # Fallback if grep is not available
-      while IFS= read -r line; do
-        if [[ "$line" =~ ^"## Coding Session" ]]; then
-          ((entry_count++))
-        fi
-      done < "$file"
-    fi
-    
-    # Format month for display
-    local display_month=$(format_month "$month")
-    echo "📔 $display_month: $entry_count entries"
+    echo "📔 $(journal_file_label "$file"): $(count_entries "$file") entries"
   done
   
   echo ""
@@ -143,82 +125,42 @@ function list_journals() {
   return $EXIT_SUCCESS
 }
 
-# View entries for a specific day
-# Usage: view_day <date>
+# Display the journal files whose date starts with a prefix
+# Usage: view_entries <iso_prefix> <label>
 # Parameters:
-#   date - Date in DD-MM-YYYY format
+#   iso_prefix - YYYY-MM-DD for one day, or YYYY-MM for a month
+#   label - Date to show in messages
 # Returns: 0 on success, 1 if no entries found
-function view_day() {
-  local date_str="$1"
-  local file_path="$DATA_DIR/$date_str.md"
+function view_entries() {
+  local iso_prefix="$1" label="$2" file
+  local -a matching_files
   
-  # Verify file exists
-  if [[ ! -f "$file_path" ]]; then
-    log_warning "Journal file not found: $file_path"
-    echo "❌ No entries found for $date_str"
-    list_journals
-    return $EXIT_FAILURE
-  fi
-  
-  # Verify file is readable
-  if [[ ! -r "$file_path" ]]; then
-    log_error "Cannot read journal file: $file_path"
-    echo "❌ Cannot read journal file for $date_str"
-    return $EXIT_FAILURE
-  fi
-  
-  # Format date for display
-  local display_date=$(format_month "$date_str")
-  
-  echo "📖 Viewing entries for $display_date"
-  print_line
-  echo ""
-  
-  # Display file content
-  if command -v less &> /dev/null; then
-    log_debug "Using less to display file"
-    less -R "$file_path"
-  else
-    log_debug "Using cat to display file"
-    cat "$file_path"
-  fi
-  
-  return $EXIT_SUCCESS
-}
-
-# View entries for an entire month
-# Usage: view_month_entries <month> <year>
-# Parameters:
-#   month - Month (MM format)
-#   year - Year (YYYY format)
-# Returns: 0 on success, 1 if no entries found
-function view_month_entries() {
-  local month="$1"
-  local year="$2"
-  
-  # Find all files matching DD-MM-YYYY pattern for this month
-  local matching_files=($(ls -1 "$DATA_DIR"/[0-9][0-9]-$month-$year.md 2>/dev/null))
+  load_journal_files
+  for file in "${JOURNAL_FILES[@]}"; do
+    [[ "${JOURNAL_FILE_DATES[$file]}" == "$iso_prefix"* ]] || continue
+    if [[ -r "$file" ]]; then
+      matching_files+=("$file")
+    else
+      log_warning "Cannot read file: $file. Skipping."
+    fi
+  done
   
   if [[ ${#matching_files[@]} -eq 0 ]]; then
-    log_warning "No entries found for month: $month-$year"
-    echo "❌ No entries found for $month-$year"
+    log_warning "No entries found for: $label"
+    echo "❌ No entries found for $label"
     list_journals
     return $EXIT_FAILURE
   fi
   
-  log_debug "Found ${#matching_files[@]} entries for $month-$year"
+  log_debug "Found ${#matching_files[@]} files for $label"
   
-  # Display all matching entries
-  echo "📖 Viewing all entries for $month-$year"
+  echo "📖 Viewing entries for $label"
   print_line
   echo ""
   
-  # Display all files
   if command -v less &> /dev/null; then
-    log_debug "Using less to display multiple files"
     cat "${matching_files[@]}" | less -R
   else
-    log_debug "Using cat to display multiple files"
     cat "${matching_files[@]}"
   fi
   
@@ -243,7 +185,7 @@ function process_view_command() {
   # Check if input is DD-MM-YYYY format (specific day)
   if [[ "$date_arg" =~ ^[0-9]{2}-[0-9]{2}-[0-9]{4}$ ]]; then
     log_debug "Viewing specific day: $date_arg"
-    view_day "$date_arg"
+    view_entries "${date_arg:6:4}-${date_arg:3:2}-${date_arg:0:2}" "$date_arg"
     return $?
   fi
   
@@ -252,7 +194,7 @@ function process_view_command() {
     local month=${date_arg:0:2}
     local year=${date_arg:3:4}
     log_debug "Viewing entire month: $month-$year"
-    view_month_entries "$month" "$year"
+    view_entries "$year-$month" "$month-$year"
     return $?
   fi
   
@@ -262,7 +204,7 @@ function process_view_command() {
     local month=${date_arg:5:2}
     echo "⚠️ Note: The YYYY-MM format is deprecated. Please use MM-YYYY format instead."
     log_debug "Converting YYYY-MM to MM-YYYY: $month-$year"
-    view_month_entries "$month" "$year"
+    view_entries "$year-$month" "$month-$year"
     return $?
   fi
   
@@ -282,7 +224,7 @@ function process_view_command() {
 # ===========================================
 # Main execution (when run directly)
 # ===========================================
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+if [[ "$ZSH_EVAL_CONTEXT" == "toplevel" ]]; then
   process_view_command "$@"
   exit $?
 fi
